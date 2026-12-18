@@ -7,7 +7,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+// Async lock: handlers `.await` the guards and may hold them across
+// persistence, so `std::sync::RwLock` cannot be used here.
+use tokio::sync::RwLock;
 
+use crate::api::broadcasts::{
+    create_broadcast, delete_broadcast, get_broadcast, patch_broadcast,
+};
 use crate::auth::policy::AccessPolicy;
 use crate::config::AppConfig;
 use crate::error::Result;
@@ -16,9 +22,11 @@ use crate::security::limits::{LimitGuard, RateLimiter};
 use crate::telemetry::request_id;
 
 /// Everything handlers need; all fields are cheap clones (Arc-based).
+/// `cfg` is wrapped in an `RwLock` so handlers can mutate the shared config
+/// and persist changes back to disk.
 #[derive(Clone)]
 pub struct AppState {
-    pub cfg: Arc<AppConfig>,
+    pub cfg: Arc<RwLock<AppConfig>>,
     pub manager: Arc<PipelineManager>,
     pub policy: Arc<AccessPolicy>,
     pub limits: Arc<LimitGuard>,
@@ -43,6 +51,12 @@ impl AppState {
 /// - `GET /api/v1/broadcasts` — configured mountpoints (sanitized view)
 /// - `GET /api/v1/pipelines`  — live pipeline snapshot (operational)
 ///
+/// Broadcast CRUD routes (require `x-api-key`):
+/// - `POST /api/v1/broadcasts` — create a new broadcast
+/// - `GET /api/v1/broadcasts/:mountpoint` — read a broadcast
+/// - `PATCH /api/v1/broadcasts/:mountpoint` — partial update
+/// - `DELETE /api/v1/broadcasts/:mountpoint` — delete a broadcast
+///
 /// Legacy aliases (kept so existing players/clients keep working):
 /// - `GET /broadcast/{id}/stream`
 /// - `GET /stream/{mountpoint}`
@@ -59,7 +73,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(crate::api::health::health))
         .route("/ready", get(crate::api::health::ready))
         .route("/metrics", get(metrics))
-        .route("/api/v1/broadcasts", get(list_broadcasts))
+        .route("/api/v1/broadcasts", get(list_broadcasts).post(create_broadcast))
+        .route(
+            "/api/v1/broadcasts/:mountpoint",
+            get(get_broadcast)
+                .patch(patch_broadcast)
+                .delete(delete_broadcast),
+        )
         .route("/api/v1/pipelines", get(list_pipelines))
         .merge(stream_routes)
         .layer(middleware::from_fn(access_log))
@@ -124,19 +144,20 @@ async fn metrics() -> Response {
 async fn list_broadcasts(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> Result<Json<serde_json::Value>> {
+    let cfg = state.cfg.read().await;
     let mut out = Vec::new();
-    for (name, b) in &state.cfg.broadcasts {
+    for (name, b) in &cfg.broadcasts {
         out.push(serde_json::json!({
             "mountpoint": name,
             "enabled": b.enabled,
             "station": b.station_name,
             "allowed_qualities": b.allowed_quality_names().into_iter().collect::<Vec<_>>(),
             "allowed_codecs": if b.allowed_codecs.is_empty() {
-                vec!["opus","mp3","aac","aacplus"]
+                vec!["opus", "mp3", "aac", "aacplus"]
             } else {
                 b.allowed_codecs.iter().map(|c| c.as_str()).collect::<Vec<_>>()
             },
-            "authentication_required": b.auth_required(state.cfg.security.require_authentication),
+            "authentication_required": b.auth_required(cfg.security.require_authentication),
         }));
     }
     Ok(Json(serde_json::json!({ "broadcasts": out })))

@@ -1,6 +1,6 @@
 [package]
 name = "subsegment"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "A Rust-based radio stream engine that ingests, normalize, transcode and proxies broadcast streams."
 license = "MIT"
@@ -34,6 +34,7 @@ rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = "0.9"
 sha2 = "0.10"
 thiserror = "1"
 tokio = { version = "1", features = ["full"] }
